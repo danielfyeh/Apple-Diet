@@ -964,6 +964,8 @@ button.ms.t-myth{background:linear-gradient(90deg,rgba(255,61,240,.12),rgba(61,2
   .dmodal.leaving .dbox{animation:boxOut .17s var(--e-in) forwards}
   body:has(.dmodal:not([hidden])) .band::before,body:has(.dmodal:not([hidden])) .band::after{animation-play-state:paused}
 }
+.dataTxt{width:100%;margin-top:8px;font:13px/1.4 ui-monospace,Menlo,monospace;padding:10px;border-radius:12px;background:rgba(0,0,0,.3);color:var(--ink);border:1px solid rgba(255,255,255,.14);resize:vertical}
+#copyBox[hidden],#pasteBox[hidden]{display:none}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -1093,7 +1095,12 @@ button.ms.t-myth{background:linear-gradient(90deg,rgba(255,61,240,.12),rgba(61,2
     </div></div></details>
     <details class="sec" data-k="data"><summary>Your data</summary><div class="body"><div class="card" style="margin-top:0">
       <p class="small">Everything is saved in this browser on this device. It won't follow you to another phone, and clearing your browser's data erases it. Copy it now and then as a backup.</p>
-      <div class="row"><button class="ghost" id="copy">Copy my data</button></div>
+      <h3 style="margin-top:14px">Move your data</h3>
+      <p class="small">To move to another phone or another copy of Apple diet: tap Copy my data here, then on the other one tap Paste my data and paste it in.</p>
+      <div class="row"><button class="ghost" id="copy">Copy my data</button><button class="ghost" id="pasteOpen">Paste my data</button></div>
+      <div id="copyBox" hidden><p class="small" id="copyHint">Your browser didn't allow copying. Select all the text below and copy it.</p><textarea id="copyTxt" class="dataTxt" readonly rows="5"></textarea></div>
+      <div id="pasteBox" hidden><p class="small">Paste the copied data below. It replaces the profile, weigh-ins and settings on this device.</p><textarea id="pasteTxt" class="dataTxt" rows="5" placeholder="Paste your copied data here" autocomplete="off" spellcheck="false"></textarea>
+        <div class="row"><button class="primary" id="pasteGo" type="button">Load this data</button><button class="ghost" id="pasteCancel" type="button">Cancel</button></div><p class="small" id="pasteMsg"></p></div>
     </div></div></details>
     <div class="wipeBox"><button class="danger" id="wipe">Clear data and start over</button><p class="small" id="wipeTxt">Erases your profile, weigh-ins and settings on this device.</p></div>
     <div style="height:20px"></div>
@@ -2227,7 +2234,27 @@ $('wipe').onclick=()=>{
   REAL={days:{},settings:null};SAMPLE=null;onboarded=false;wipeArm=0;$('wipe').textContent='Clear data and start over';$('wipe').classList.remove('armed');$('wipeTxt').textContent='Erases your profile, weigh-ins and settings on this device.';
   toast('Everything was erased. Let\'s set you up.');location.hash='#profile';render();
 };
-$('copy').onclick=()=>{navigator.clipboard?.writeText(JSON.stringify(REAL,null,1)).then(()=>toast('Copied your data.'),()=>toast("Your browser didn't allow copying."))};
+// Copy and paste move a person's data between devices or copies of the app (the Claude version and the hosted site)
+const exportText=()=>JSON.stringify({app:'apple-diet',v:1,exported:new Date().toISOString(),days:REAL.days,settings:REAL.settings});
+$('copy').onclick=()=>{const t=exportText(),n=Object.keys(REAL.days).length;
+  const fallback=()=>{$('copyTxt').value=t;showEl($('copyBox'));$('copyTxt').focus();$('copyTxt').select()};
+  if(!n&&!REAL.settings){toast('There is nothing to copy yet.');return}
+  if(navigator.clipboard?.writeText)navigator.clipboard.writeText(t).then(()=>{$('copyBox').hidden=true;toast(`Copied ${n} day${n===1?'':'s'} of weigh-ins and your settings.`)},fallback);else fallback()};
+let pasteArm=0;
+$('pasteOpen').onclick=()=>{showEl($('pasteBox'));$('pasteMsg').textContent='';pasteArm=0;$('pasteGo').textContent='Load this data';$('pasteTxt').focus()};
+$('pasteCancel').onclick=()=>{leaveEl($('pasteBox'),150);$('pasteTxt').value='';pasteArm=0};
+$('pasteGo').onclick=()=>{let d;const msg=$('pasteMsg');
+  try{d=JSON.parse($('pasteTxt').value.trim())}catch{msg.textContent="That doesn't look like copied Apple diet data. Copy it again and paste the whole thing.";return}
+  const days=d&&typeof d==='object'?(d.days||{}):null,settings=d?.settings??null;
+  if(!days||typeof days!=='object'||(!Object.keys(days).length&&!settings)){msg.textContent="That doesn't look like copied Apple diet data. Copy it again and paste the whole thing.";return}
+  const clean={};for(const [k,v] of Object.entries(days))if(isKey(k)&&v&&typeof v==='object')clean[k]={...v,date:k};
+  const n=Object.keys(clean).length,have=Object.keys(REAL.days).length;
+  if(Date.now()>pasteArm){pasteArm=Date.now()+6000;$('pasteGo').textContent=`Tap again to load ${n} day${n===1?'':'s'}`;
+    msg.textContent=have?`This replaces the ${have} day${have===1?'':'s'} on this device.`:'';return}
+  REAL={days:clean,settings:settings&&typeof settings==='object'?settings:null};GM=null;writeLS(LL,REAL);onboarded=!!REAL.settings?.profile;
+  $('pasteTxt').value='';pasteArm=0;leaveEl($('pasteBox'),150);
+  if(sampleOn)sampleTo(false);else render();checkPhase();
+  toast(`Loaded ${n} day${n===1?'':'s'} of weigh-ins and your settings.`)};
 $('migrate').addEventListener('click',e=>{if(e.target.closest('[data-act=migrate]')&&!sampleBlock()){const loc=readLS(LL)||{};for(const [k,d] of Object.entries(loc.days||{}))if(!S.days[k]&&isKey(k)){S.days[k]=d;persist('days/'+k,d)}writeLS(LL,{days:{},settings:null});toast('Moved to your account.');render();checkPhase()}});
 $('hist').addEventListener('click',e=>{const tr=e.target.closest('tr[data-day]');if(!tr)return;edit=tr.dataset.day;const d=S.days[edit]||{};
   $('shTitle').textContent='Edit '+fmtDay(edit);$('eM').value=d.m!=null?fw(d.m):'';$('eP').value=d.p!=null?fw(d.p):'';$('eB').value=d.b!=null?fw(d.b):'';showEl($('sheet'));$('eM').focus()});
