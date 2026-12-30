@@ -1328,7 +1328,15 @@ function goalMap(){const s=st(),ks=Object.keys(S.days).filter(k=>isKey(k)&&S.day
   const sig=s.goal+'|'+(s.weekStart||'')+'|'+ks.map(k=>k+':'+S.days[k].m+':'+(S.days[k].goal??'')).join();
   if(GM&&GM.sig===sig)return GM;
   const a=s.weekStart||ks[0]||today(),wk=k=>Math.floor(Math.round((parse(k)-parse(a))/864e5)/7),base=k=>S.days[k]?.goal??s.goal,m={};
-  ks.forEach((k,i)=>{const b=base(k);if(i===0||b<=0){m[k]={need:b,carry:0};return}
+  // each week's goal weight: the last morning before the week (or its first morning) minus 2 lbs
+  const wref={},refOf=w=>{if(w in wref)return wref[w];const st=add(a,w*7),en=add(st,6),before=[...ks].reverse().find(x=>x<st),r=before??ks.find(x=>x>=st&&x<=en);
+    return wref[w]=r?{k:r,goalW:r2(S.days[r].m-WEEK_GOAL)}:null},reached={};
+  ks.forEach((k,i)=>{const b=base(k),w=wk(k),R=refOf(w),M=S.days[k].m;
+    // once the week's goal weight is reached, the rest of the week is about holding it: no more loss is asked for,
+    // and a gain only counts as a miss when it goes back above the goal weight
+    if(R&&k>R.k&&b>0&&M<=R.goalW+1e-9)reached[w]=true;
+    if(R&&reached[w]){m[k]={need:Math.min(CAP_GOAL,Math.max(0,r2(M-R.goalW))),carry:0,hold:true,goalW:R.goalW};return}
+    if(i===0||b<=0){m[k]={need:b,carry:0};return}
     const pk=ks[i-1],gap=Math.round((parse(k)-parse(pk))/864e5);
     if(wk(k)!==wk(pk)||gap>3){m[k]={need:b,carry:0};return}
     const target=S.days[pk].m-(m[pk].need+b*(gap-1)),miss=Math.max(0,S.days[k].m-target),need=Math.min(CAP_GOAL,r2(b+miss));
@@ -1339,8 +1347,10 @@ function goalFor(k){const G=goalMap();if(G.m[k])return G.m[k];
   const pk=[...G.ks].reverse().find(x=>x<k);
   if(pk&&G.wk(pk)===G.wk(k)&&Math.round((parse(k)-parse(pk))/864e5)<=1)return G.m[pk];
   return{need:G.base(k),carry:0}}
+// in a week whose goal is already reached, a morning is on target while it stays at or under that week's goal weight
+function holdOk(pk,k,m){const g=goalFor(pk),G=goalMap();return g.hold&&G.wk(pk)===G.wk(k)?m<=g.goalW+1e-9:null}
 function targetFor(k){const G=goalMap(),i=G.ks.indexOf(k);if(i<1)return null;const pk=G.ks[i-1],gap=Math.round((parse(k)-parse(pk))/864e5);
-  if(gap>3)return null;return r2(S.days[pk].m-Math.min(CAP_GOAL*gap,G.m[pk].need+G.base(k)*(gap-1)))}
+  if(gap>3)return null;if(G.m[pk].hold&&G.wk(pk)===G.wk(k))return G.m[pk].goalW;return r2(S.days[pk].m-Math.min(CAP_GOAL*gap,G.m[pk].need+G.base(k)*(gap-1)))}
 function weekInfo(k=today()){const G=goalMap();if(!G.ks.length)return null;const w=Math.max(0,G.wk(k)),start=add(G.a,w*7);
   const inWk=G.ks.filter(x=>x>=start&&x<=k),before=[...G.ks].reverse().find(x=>x<start),ref=before??inWk[0],last=inWk[inWk.length-1];
   return{w:w+1,start,day:Math.min(7,Math.round((parse(k)-parse(start))/864e5)+1),lost:ref&&last?r1(S.days[ref].m-S.days[last].m):0,goal:WEEK_GOAL,n:inWk.length}}
@@ -1436,7 +1446,7 @@ function renderToday(){
   // this week's progress toward about 2 lbs, and today's target with any carry-over
   {const wb=$('wkBar'),wi=weekInfo(k),g=goalFor(k);wb.hidden=!wi;
    if(wi){const pct=Math.max(0,Math.min(1,wi.lost/wi.goal));
-     wb.innerHTML=`<div class="wkT"><span>Week ${wi.w} · day ${wi.day} of 7</span><span><b>${esc(W_(Math.max(0,wi.lost)))}</b> of ${esc(W_(wi.goal))}</span></div><div class="wkTrack"><i style="transform:scaleX(${pct.toFixed(3)})"></i></div><p class="wkS">Target loss by tomorrow morning: <b>${esc(W_(g.need))}</b>${g.carry>0?`, including ${esc(W_(g.carry))} carried over`:''}.</p>`}}
+     wb.innerHTML=`<div class="wkT"><span>Week ${wi.w} · day ${wi.day} of 7</span><span><b>${esc(W_(Math.max(0,wi.lost)))}</b> of ${esc(W_(wi.goal))}</span></div><div class="wkTrack"><i style="transform:scaleX(${pct.toFixed(3)})"></i></div><p class="wkS">${g.hold?`✅ Weekly goal reached. Stay at or under <b>${esc(W_(g.goalW))}</b> through day 7. Any extra loss is a bonus.`:`Target loss by tomorrow morning: <b>${esc(W_(g.need))}</b>${g.carry>0?`, including ${esc(W_(g.carry))} carried over`:''}.`}</p>`}}
   // tonight's dinner lives in a pop-up; once the pre-dinner weight is in, a button on Today reopens it
   {const db=$('dinBtn'),on=c.d.p!=null;db.hidden=!on;
    if(on)db.innerHTML=`<span class="dIc" aria-hidden="true">🍎</span><span class="dT"><b>Tonight's dinner</b><span>${c.D==null?'See tonight\'s plan':c.D<=0?'Your one apple':esc(fw(c.D))+' '+esc(UL())+' of food'}</span></span><span class="chev">›</span>`}
@@ -1838,7 +1848,7 @@ function milestones(){
   // mornings at or under the day before's target (yesterday's morning minus the daily goal)
   let tr=0,tot=0;const th=new Set();
   for(const k of ks){const pv=add(k,-1),pm=S.days[pv]?.m??calc(pv).M;if(pm==null)continue;
-    const okk=S.days[k].m<=pm-goalFor(pv).need+1e-9;tr=okk?tr+1:0;if(okk)tot++;
+    const okk=holdOk(pv,k,S.days[k].m)??(S.days[k].m<=pm-goalFor(pv).need+1e-9);tr=okk?tr+1:0;if(okk)tot++;
     for(const n of [3,7])if(tr===n&&!th.has('r'+n)){th.add('r'+n);done.push({date:k,e:'🎯',tier:n>=7?'rare':'common',label:`On target ${n} mornings in a row`,text:`${n} mornings in a row at or under the target. That's the method working.`})}
     for(const n of [10,25,50])if(okk&&tot===n){done.push({date:k,e:'🎯',tier:n>=25?'epic':'rare',label:`${n} mornings on target`,text:`You've hit the morning target ${n} times.`})}}
   done.sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:0);
@@ -2089,10 +2099,10 @@ $('wd').addEventListener('change',()=>{const v=$('wd').value;ui.date=isKey(v)&&v
 const BIG_GAIN=0.4;let sampleWarned=false;
 const FB={
   red:{ic:'🛑',h:()=>'You lost momentum!',ok:'Got it',food:true,tip:'Check off each step to continue:',
-    p:o=>`This morning is ${W_(o.up)} higher than ${o.when} (${W_(o.prev)}). A miss like this is two steps back for one step forward: it undoes more than a day of progress.`,
+    p:o=>o.hold?`This morning is ${W_(o.over)} above your weekly goal weight of ${W_(o.gw)}. You'd already reached this week's goal, so getting back under it is all that's needed.`:`This morning is ${W_(o.up)} higher than ${o.when} (${W_(o.prev)}). A miss like this is two steps back for one step forward: it undoes more than a day of progress.`,
     l:['Eat only whole fruits today.','Skip anything after dinner.','Weigh in before dinner so tonight\'s allowance is exact.']},
   amber:{ic:'⚠️',h:()=>"Hey, you didn't hit your target",ok:'Got it',food:true,tip:'Check off each change for today to continue:',
-    p:o=>`This morning is ${W_(o.up)} higher than ${o.when} (${W_(o.prev)}). Your target was ${W_(o.target)}, a ${W_(o.need)} loss${o.carry>0?` with ${W_(o.carry)} carried over`:''}.`,
+    p:o=>o.hold?`This morning is ${W_(o.over)} above your weekly goal weight of ${W_(o.gw)}. You'd already reached this week's goal, so getting back under it is all that's needed.`:`This morning is ${W_(o.up)} higher than ${o.when} (${W_(o.prev)}). Your target was ${W_(o.target)}, a ${W_(o.need)} loss${o.carry>0?` with ${W_(o.carry)} carried over`:''}.`,
     l:['Swap breakfast or lunch for a low calorie option, like fruit, vegetables or lean protein.','Size dinner to the low end of tonight\'s allowance.','Weigh in before dinner so tonight\'s allowance is exact.']},
   flat:{ic:'⏸️',h:()=>'No loss this morning',ok:'Got it',food:true,tip:'Check off each change for today to continue:',
     p:o=>`You're the same as ${o.when} (${W_(o.prev)}). Your target was ${W_(o.target)}, a ${W_(o.need)} loss${o.carry>0?` with ${W_(o.carry)} carried over`:''}.`,
@@ -2103,6 +2113,9 @@ const FB={
   hit:{ic:'🎯',h:()=>'Right on target!',ok:'Keep it going',bar:true,tip:'Keep doing what you did yesterday:',
     p:o=>`You're down ${W_(o.loss)}, right on your ${W_(o.need)} target loss.`,
     l:['Same dinner timing tonight.','Weigh in before dinner to set tonight\'s allowance.']},
+  hold:{ic:'✅',h:o=>o.first?'Weekly goal reached!':o.loss>0?`Down another ${W_(o.loss)}. Bonus!`:'Holding your weekly goal',ok:'Keep it going',tip:'Keep doing what you are doing:',
+    p:o=>o.first?`Down ${W_(o.loss)} since ${o.when}, and that's this week's ${W_(WEEK_GOAL)} goal. For the rest of the week, just stay at or under ${W_(o.gw)}. Anything extra is a bonus.`:`You reached this week's ${W_(WEEK_GOAL)} goal. Stay at or under ${W_(o.gw)} through day 7, and anything extra is a bonus.`,
+    l:['Same meals and dinner timing that got you here.','Keep the pre-dinner weigh-in so tonight\'s dinner fits.','No need to cut further. Holding the loss is the win this week.']},
   mega:{ic:'🚀',h:o=>`Down ${W_(o.loss)}! Incredible!`,ok:"Let's keep going",bar:true,tip:'Fuel this win the right way today:',
     p:o=>`That's ${W_(o.loss-o.need)} past your ${W_(o.need)} target loss. Days like this are what the method is built for.`,
     l:['Make lean protein the star of each meal, like chicken, fish, eggs, Greek yogurt or tofu, so the loss comes from fat and not muscle.','Fill half your plate with vegetables. They keep you full for very few calories.','Drink water through the day. Part of a big drop is water, so a small bounce tomorrow is normal.']},
@@ -2114,26 +2127,34 @@ function morningOutcome(k,v){
   if(!pk)return null;const prev=S.days[pk].m,gap=Math.round((parse(k)-parse(pk))/864e5),goal=S.days[k]?.goal??st().goal,gp=goalFor(pk);
   const need=r2(Math.min(CAP_GOAL*gap,gp.need+goal*(gap-1))),carry=gp.carry,target=r1(prev-need),loss=r1(prev-v),up=r1(v-prev),next=goalFor(k);
   const when=gap===1?'yesterday':fmtDay(pk);
-  const tone=up>=BIG_GAIN?'red':up>0?'amber':loss===0?'flat':loss<need-0.05?'short':loss<=need+0.05?'hit':loss>=1?'mega':'beat';
+  if(gp.hold&&goalMap().wk(pk)===goalMap().wk(k)){const gw=gp.goalW,over=r1(v-gw);
+    return{tone:over>=BIG_GAIN?'red':over>0?'amber':'hold',prev,when,v,need:0,target:gw,loss,up,rec:null,carry:0,next,hold:true,over,gw}}
+  let tone=up>=BIG_GAIN?'red':up>0?'amber':loss===0?'flat':loss<need-0.05?'short':loss<=need+0.05?'hit':loss>=1?'mega':'beat';
+  // the morning that reaches the week's goal is a win, even if it falls short of that day's carried-over target
+  const G0=goalMap(),st0=add(G0.a,Math.max(0,G0.wk(k))*7),b0=[...G0.ks].reverse().find(x=>x<st0)??G0.ks.find(x=>x>=st0),gw0=b0&&b0!==k?r2(S.days[b0].m-WEEK_GOAL):null;
+  if(gw0!=null&&!gp.hold&&v<=gw0+1e-9&&(tone==='short'||tone==='flat'))return{tone:'hold',first:true,prev,when,v,need,target,loss,up,rec:null,carry,next,hold:true,over:0,gw:gw0};
   // records, only once there are at least 5 earlier mornings to beat
   const past=Object.keys(S.days).filter(x=>isKey(x)&&x<k&&S.days[x].m!=null).sort();let rec=null;
   if(past.length>=5){const all=[...past,k],W=x=>x===k?v:S.days[x].m;let big=0,run=0,best=0,cur=0;
     for(let i=1;i<all.length;i++){const g=Math.round((parse(all[i])-parse(all[i-1]))/864e5),l=W(all[i-1])-W(all[i]);
-      const hit=g<=3&&l>=goalFor(all[i-1]).need+goal*(g-1)-0.05;
+      const hit=g<=3&&(holdOk(all[i-1],all[i],W(all[i]))??(l>=goalFor(all[i-1]).need+goal*(g-1)-0.05));
       if(i<all.length-1){if(g<=3)big=Math.max(big,l);run=hit?run+1:0;best=Math.max(best,run)}else cur=hit?run+1:0}
     if(loss>0&&loss>big+0.05)rec='loss';else if(cur>=3&&cur>best)rec='streak';
     return{tone,prev,when,v,need,target,loss,up,rec,streak:cur,carry,next}}
   return{tone,prev,when,v,need,target,loss,up,rec,carry,next}}
 function higherCheck(k,v){const o=morningOutcome(k,v);if(o)showFeedback(o)}
 function showFeedback(o){const F=FB[o.tone],m=$('wmodal');
-  m.classList.remove('red','amber','flat','short','hit','beat');m.classList.add(o.tone);
+  m.classList.remove('red','amber','flat','short','hit','beat','hold','mega');m.classList.add(o.tone);if(o.tone==='hold')m.classList.add('hit');
   $('wmIc').textContent=F.ic;$('wmH').textContent=F.h(o);$('wmP').textContent=F.p(o);$('wmTip').textContent=F.tip;
   const miss=o.tone==='red'||o.tone==='amber'||o.tone==='flat';m.classList.toggle('chk',miss);
   $('wmList').innerHTML=F.l.map((x,i)=>miss?`<li style="--i:${i}"><button type="button" class="wChk" aria-pressed="false"><span class="box" aria-hidden="true"></span><span>${esc(x)}</span></button></li>`:`<li style="--i:${i}">${esc(x)}</li>`).join('');
   $('wmOk').textContent=F.ok;$('wmFood').hidden=!F.food;wmLock(miss);
   {const nx=o.next,b0=st().goal,ln=$('wmNext');
-   const showN=nx&&nx.need>0&&(nx.carry>0||o.carry>0);ln.hidden=!showN;
-   if(showN)ln.innerHTML=nx.carry>0?`Tomorrow's target loss: <b>${esc(W_(nx.need))}</b>, your ${esc(W_(b0))} plus ${esc(W_(nx.carry))} carried over${nx.need>=CAP_GOAL?' (the 1 lb limit)':''}.`:`You made up the carry-over. Tomorrow's target is back to <b>${esc(W_(nx.need))}</b>.`}
+   if(nx?.hold){const back=nx.need>0,first=!o.hold&&!o.first;ln.hidden=!(back||first);
+     if(back)ln.innerHTML=`Tomorrow's target: back to <b>${esc(W_(nx.goalW))}</b>, your weekly goal weight.`;
+     else if(first)ln.innerHTML=`🎉 That's this week's ${esc(W_(WEEK_GOAL))} goal. For the rest of the week, just stay at or under <b>${esc(W_(nx.goalW))}</b>.`}
+   else{const showN=nx&&nx.need>0&&(nx.carry>0||o.carry>0);ln.hidden=!showN;
+   if(showN)ln.innerHTML=nx.carry>0?`Tomorrow's target loss: <b>${esc(W_(nx.need))}</b>, your ${esc(W_(b0))} plus ${esc(W_(nx.carry))} carried over${nx.need>=CAP_GOAL?' (the 1 lb limit)':''}.`:`You made up the carry-over. Tomorrow's target is back to <b>${esc(W_(nx.need))}</b>.`}}
   const bar=$('wmBar');bar.hidden=!F.bar;
   if(F.bar){const max=Math.max(o.need*1.5,o.loss*1.1,0.1);$('wmBarL').textContent=`Lost ${W_(Math.max(0,o.loss))}`;$('wmBarR').textContent=`Target loss ${W_(o.need)}`;
     $('wmMark').style.left=(o.need/max*100).toFixed(1)+'%';const f=$('wmFill');f.style.transition='none';f.style.width='0%';void f.offsetWidth;f.style.transition='';
@@ -2145,7 +2166,7 @@ function showFeedback(o){const F=FB[o.tone],m=$('wmodal');
   if(!motionOK())return;
   if(miss){shakeScreen(o.tone==='red');return}
   setTimeout(()=>{const r=$('wmIc').getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-    if(o.tone==='short')burst(x,y,14,30,70,['#3fe0c5','#6ff2da','#ffffff']);
+    if(o.tone==='short'||o.tone==='hold')burst(x,y,o.tone==='hold'?20:14,30,o.tone==='hold'?90:70,['#3fe0c5','#6ff2da','#f3dfb3','#ffffff']);
     else if(o.tone==='hit'){burst(x,y,26,50,120,['#f3dfb3','#ffd166','#3fe0c5','#ffffff'],true);appleShower()}
     else if(o.tone==='beat'){burst(x,y,36,70,170,['#ffd166','#3fe0c5','#ff6b86','#ffffff'],true);setTimeout(fireworks,250);setTimeout(()=>confettiRain(70),500)}
     else if(o.tone==='mega'){burst(x,y,40,80,190,['#ff3df0','#3de8ff','#39ff88','#ffffff'],true);setTimeout(()=>laserShow('1 lb+ down!'),300);setTimeout(fireworks,1400)}
